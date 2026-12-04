@@ -11,6 +11,7 @@ model ExamBody {
   id        Int        @id @default(autoincrement())
   name      String     @unique
   questions Question[]
+  userAccess UserExamAccess[] // NEW: Back-relation for access control
 }
 
 model Subject {
@@ -18,6 +19,7 @@ model Subject {
   name      String     @unique
   topics    Topic[]
   questions Question[]
+  userAccess UserSubjectAccess[] // NEW: Back-relation for access control
 }
 
 model Topic {
@@ -41,12 +43,13 @@ model Question {
   subjectId   Int
   topicId     Int?
   passageId   Int?
-  
+
   questionType String  @default("MCQ_SINGLE")
   content     String   
   explanation String?  
   year        Int?
-  
+  imageUrl    String?  
+
   examBody    ExamBody @relation(fields: [examBodyId], references: [id])
   subject     Subject  @relation(fields: [subjectId], references: [id])
   topic       Topic?   @relation(fields: [topicId], references: [id])
@@ -62,7 +65,7 @@ model Option {
   textContent  String?
   imageUrl     String?
   isCorrect    Boolean  @default(false)
-  
+
   question     Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
 }
 
@@ -72,10 +75,14 @@ model User {
   email      String   @unique
   password   String
   role       String   @default("STUDENT")
-  isApproved Boolean  @default(false) // <-- NEW: Tracks if Admin has approved them
+  isApproved Boolean  @default(false)
   results    Result[]
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+  
+  // NEW: Relations for access control
+  examAccess    UserExamAccess[]
+  subjectAccess UserSubjectAccess[]
 }
 
 model Result {
@@ -87,6 +94,25 @@ model Result {
   score          Int
   totalQuestions Int
   createdAt      DateTime @default(now())
-  
+
   user           User     @relation(fields: [userId], references: [id])
+}
+
+// NEW: Access Control Models
+model UserExamAccess {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  examBodyId Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  examBody   ExamBody @relation(fields: [examBodyId], references: [id], onDelete: Cascade)
+  @@unique([userId, examBodyId])
+}
+
+model UserSubjectAccess {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  subjectId Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject   Subject  @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  @@unique([userId, subjectId])
 }

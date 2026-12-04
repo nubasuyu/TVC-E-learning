@@ -7,6 +7,7 @@ export async function GET(request: Request) {
   const examName = searchParams.get('exam') || 'JAMB';
   const subjectName = searchParams.get('subject') || 'Mathematics';
   const topicName = searchParams.get('topic');
+  const countParam = searchParams.get('count'); // FEATURE #1: Dynamic count
 
   try {
     const whereClause: any = {
@@ -21,26 +22,31 @@ export async function GET(request: Request) {
 
     const questions = await prisma.question.findMany({
       where: whereClause,
-      include: { options: true, topic: true },
-      take: 50, 
+      include: { options: true, topic: true, passage: true },
       orderBy: { id: 'desc' }
     });
 
-    if (!questions || questions.length === 0) {
+    // FEATURE #1: Apply dynamic count (no more hardcoded take: 50)
+    const requested = countParam ? parseInt(countParam) : 0;
+    const selectedQuestions = requested > 0 
+      ? questions.slice(0, Math.min(requested, questions.length))
+      : questions;
+
+    if (!selectedQuestions || selectedQuestions.length === 0) {
       return NextResponse.json({ error: 'No questions found' }, { status: 404 });
     }
 
-    return NextResponse.json({ examName, subjectName, topicName, questions });
+    return NextResponse.json({ examName, subjectName, topicName, questions: selectedQuestions });
   } catch (error) {
     return NextResponse.json({ error: 'Failed to fetch' }, { status: 500 });
   }
 }
 
-// POST: Save a new question (Fixed to prevent duplicate topics)
+// POST: Save a new question (Fixed to prevent duplicate topics + supports image upload)
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { examBodyName, subjectName, topicName, year, content, options } = body;
+    const { examBodyName, subjectName, topicName, year, content, options, imageUrl } = body;
 
     const examBody = await prisma.examBody.upsert({
       where: { name: examBodyName }, update: {}, create: { name: examBodyName },
@@ -72,6 +78,7 @@ export async function POST(request: Request) {
         topicId: topicId, 
         year: parseInt(year),
         content: JSON.stringify(content),
+        imageUrl: imageUrl || null, // FEATURE #4: Save question image URL
         options: {
           create: options.map((opt: any) => ({
             label: opt.label,

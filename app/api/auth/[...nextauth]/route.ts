@@ -41,7 +41,8 @@ export const authOptions = {
     },
     async session({ session, token }: { session: any; token: any }) {
       if (session?.user) {
-        (session.user as any).id = token.id;
+        // CRITICAL FIX: Convert to Number so Prisma Int queries never fail
+        (session.user as any).id = Number(token.id); 
         (session.user as any).role = token.role;
       }
       return session;

@@ -10,7 +10,7 @@ export default function AdminPage() {
   const { data: session } = useSession();
   const userRole = (session?.user as any)?.role || 'TEACHER';
 
-  // State for Analytics (Added subjectBreakdown)
+  // State for Analytics
   const [stats, setStats] = useState<any>({ 
     students: 0, 
     teachers: 0, 
@@ -27,6 +27,7 @@ export default function AdminPage() {
   const [topic, setTopic] = useState(''); 
   const [year, setYear] = useState('2024');
   const [questionText, setQuestionText] = useState('');
+  const [questionImageUrl, setQuestionImageUrl] = useState(''); // NEW: Question image state
   
   const [options, setOptions] = useState([
     { label: 'A', textContent: '', optionType: 'TEXT', imageUrl: '', isCorrect: false },
@@ -80,6 +81,7 @@ export default function AdminPage() {
           year,
           content: { text: questionText, table_html: '' }, 
           options,
+          imageUrl: questionImageUrl, // NEW: Send question image to API
         }),
       });
 
@@ -87,6 +89,7 @@ export default function AdminPage() {
       if (data.success) {
         setStatus('✅ Success! Question saved to database.');
         setQuestionText('');
+        setQuestionImageUrl(''); // NEW: Clear question image
         setTopic(''); 
         setOptions(options.map(o => ({ ...o, textContent: '', imageUrl: '', isCorrect: false })));
       } else {
@@ -130,7 +133,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* NEW: Subject Performance Breakdown */}
+        {/* Subject Performance Breakdown */}
         {userRole === 'ADMIN' && stats.subjectBreakdown && stats.subjectBreakdown.length > 0 && (
           <div className="bg-white rounded-xl shadow-sm border border-virtue-orange/10 p-6 mb-10">
             <h3 className="text-lg font-bold text-virtue-brown mb-4">📊 Subject Performance Breakdown</h3>
@@ -177,7 +180,6 @@ export default function AdminPage() {
             </>
           )}
           
-          {/* Manage Questions Button (Visible to both Admin and Teacher) */}
           <a href="/admin/questions" className="inline-block bg-purple-600 text-white px-4 py-2 rounded-lg font-semibold hover:bg-purple-700 transition-colors shadow-sm">
             📝 Manage & Edit Questions
           </a>
@@ -211,6 +213,39 @@ export default function AdminPage() {
           <div>
             <label className="block text-sm font-medium text-virtue-brown mb-1">Topic (Optional)</label>
             <input type="text" value={topic} onChange={(e) => setTopic(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-virtue-orange outline-none" placeholder="e.g., Algebra, Geometry" />
+          </div>
+
+          {/* NEW: Question Image Upload */}
+          <div>
+            <label className="block text-sm font-medium text-virtue-brown mb-1">Question Image (Optional - for diagrams, graphs, maps)</label>
+            {questionImageUrl ? (
+              <div className="flex items-center gap-4 bg-virtue-cream p-3 rounded-lg border border-virtue-orange/20">
+                <img src={questionImageUrl} alt="Question" className="h-24 w-auto rounded border" />
+                <div className="flex flex-col">
+                  <span className="text-xs text-green-600 font-bold">Image Uploaded!</span>
+                  <button 
+                    type="button" 
+                    onClick={() => setQuestionImageUrl('')} 
+                    className="text-xs text-red-600 hover:underline mt-1"
+                  >
+                    Remove Image
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="inline-block bg-virtue-orange hover:bg-virtue-orange-light rounded-lg p-1 cursor-pointer transition-colors">
+                <UploadButton
+                  endpoint="imageUploader"
+                  onClientUploadComplete={(res) => {
+                    setQuestionImageUrl(res[0].url);
+                    setStatus("✅ Question image uploaded successfully!");
+                  }}
+                  onUploadError={(error: Error) => setStatus(`❌ Upload Error: ${error.message}`)}
+                  content={{ button({ ready }) { return <div className="text-white font-bold px-4 py-2">{ready ? '📤 Upload Question Image' : 'Uploading...'}</div>; }}}
+                  appearance={{ button: "bg-virtue-orange hover:bg-virtue-orange-light text-white font-bold py-2 px-4 rounded-lg !important", allowedContent: "hidden" }}
+                />
+              </div>
+            )}
           </div>
 
           <div>

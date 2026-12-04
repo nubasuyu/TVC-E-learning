@@ -2,6 +2,9 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { InlineMath } from 'react-katex';
+import DOMPurify from 'dompurify';
+import 'katex/dist/katex.min.css';
 import Header from '@/app/components/Header';
 
 // Helper: safely extract displayable HTML/text from the stored content field
@@ -15,14 +18,57 @@ const parseContent = (raw: any): string => {
   }
 };
 
+// Renders a tab/newline grid (Excel table pasted into CSV) as a real table
+const GridTable = ({ text }: { text: string }) => {
+  const rows = text.split('\n').map(r => r.replace(/\r/g, '').trim()).filter(Boolean);
+  return (
+    <table className="border-collapse my-3 mx-auto text-sm">
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={i}>
+            {r.split('\t').map((c, j) => (
+              <td key={j} className="border border-virtue-orange/40 px-3 py-1.5 text-center text-virtue-brown bg-white">
+                {c}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+};
+
+const looksLikeGrid = (t: string) =>
+  t.includes('\t') && t.includes('\n') &&
+  t.split('\n').map(r => r.trim()).filter(Boolean).length >= 2 &&
+  t.split('\n').map(r => r.trim()).filter(Boolean).every(r => r.includes('\t'));
+
+// Helper to render math, inline HTML (incl. <table>), OR an auto-detected grid
+const RenderTextWithMath = ({ text }: { text: string }) => {
+  if (!text) return null;
+  if (looksLikeGrid(text)) return <GridTable text={text} />;
+  const parts = text.split(/(\$[^$]+\$)/g);
+  return (
+    <span>
+      {parts.map((part, index) => {
+        if (part.startsWith('$') && part.endsWith('$')) {
+          return <InlineMath key={index} math={part.slice(1, -1)} />;
+        }
+        return <span key={index} dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(part) }} />;
+      })}
+    </span>
+  );
+};
+
 export default function CustomExamPage() {
   const router = useRouter();
   const [step, setStep] = useState<'setup' | 'exam' | 'results'>('setup');
 
   // Setup State
+  const [examBodies, setExamBodies] = useState<any[]>([]);
   const [allSubjects, setAllSubjects] = useState<any[]>([]);
   const [allTopics, setAllTopics] = useState<any[]>([]);
-  const [examBody, setExamBody] = useState('JAMB');
+  const [examBody, setExamBody] = useState('');
   const [totalTime, setTotalTime] = useState(120);
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
   const [subjectConfigs, setSubjectConfigs] = useState<Record<string, { topic: string; numQuestions: number }>>({});
@@ -35,21 +81,46 @@ export default function CustomExamPage() {
   const [timeLeft, setTimeLeft] = useState(0);
   const [score, setScore] = useState(0);
 
+  // Load exam bodies on mount
   useEffect(() => {
     fetch('/api/catalog')
       .then(res => res.json())
       .then(data => {
-        setAllSubjects(data.subjects || []);
-        setAllTopics(data.topics || []);
-        const englishSub = data.subjects?.find((s: any) => s.name.toLowerCase().includes('english'))?.name || data.subjects?.[0]?.name;
-        if (englishSub) {
-          setSelectedSubjects([englishSub]);
-          setSubjectConfigs({ [englishSub]: { topic: 'All', numQuestions: 50 } });
+        const bodies = data.examBodies || [];
+        setExamBodies(bodies);
+        if (bodies.length > 0) {
+          setExamBody(bodies[0].name);
         }
-      });
+      })
+      .catch(err => console.error('Failed to load exam bodies', err));
   }, []);
 
-  // ✅ submitExam is now DEFINED BEFORE the timer effect that uses it
+  // When exam body changes, fetch filtered subjects for that exam
+  useEffect(() => {
+    if (!examBody) return;
+
+    fetch(`/api/subjects-by-exam?exam=${encodeURIComponent(examBody)}`)
+      .then(res => res.json())
+      .then(data => {
+        const subjects = data.subjects || [];
+        const topics = data.topics || [];
+        setAllSubjects(subjects);
+        setAllTopics(topics);
+        
+        // Reset selections when exam changes
+        setSelectedSubjects([]);
+        setSubjectConfigs({});
+        
+        // Auto-select first subject if available
+        if (subjects.length > 0) {
+          const firstSub = subjects[0].name;
+          setSelectedSubjects([firstSub]);
+          setSubjectConfigs({ [firstSub]: { topic: 'All', numQuestions: 10 } });
+        }
+      })
+      .catch(err => console.error('Failed to load subjects for exam', err));
+  }, [examBody]);
+
   const submitExam = useCallback(async (auto = false) => {
     if (!examData) return;
 
@@ -79,7 +150,6 @@ export default function CustomExamPage() {
 
     setScore(overallScore);
 
-    // Save ONE result row per subject (this fixes the Admin Subject breakdown!)
     try {
       const savePromises = Object.entries(subjectScores).map(([subjectName, d]) =>
         fetch('/api/results', {
@@ -102,7 +172,6 @@ export default function CustomExamPage() {
     setStep('results');
   }, [examData, userAnswers]);
 
-  // Timer Logic (now safe: submitExam already exists)
   useEffect(() => {
     if (step === 'exam' && timeLeft > 0) {
       const timer = setInterval(() => setTimeLeft(prev => prev - 1), 1000);
@@ -122,7 +191,7 @@ export default function CustomExamPage() {
     } else {
       if (selectedSubjects.length >= 4) { alert('Maximum 4 subjects allowed.'); return; }
       setSelectedSubjects(prev => [...prev, subName]);
-      setSubjectConfigs(prev => ({ ...prev, [subName]: { topic: 'All', numQuestions: 40 } }));
+      setSubjectConfigs(prev => ({ ...prev, [subName]: { topic: 'All', numQuestions: 10 } }));
     }
   };
 
@@ -170,13 +239,15 @@ export default function CustomExamPage() {
         <main className="max-w-4xl mx-auto py-10 px-4">
           <button onClick={() => router.push('/')} className="mb-6 text-virtue-brown hover:text-virtue-orange font-medium">← Back to Dashboard</button>
           <h1 className="text-3xl font-bold text-virtue-brown mb-2">Build Custom Mock Exam</h1>
-          <p className="text-virtue-brown/70 mb-8">Simulate a real exam. English is compulsory. Max 4 subjects.</p>
+          <p className="text-virtue-brown/70 mb-8">Simulate a real exam. Select your exam body, subjects, and question count.</p>
           <div className="bg-white p-8 rounded-xl shadow-lg border border-virtue-orange/10 space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div>
                 <label className="block text-sm font-medium text-virtue-brown mb-1">Exam Body</label>
                 <select value={examBody} onChange={(e) => setExamBody(e.target.value)} className="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-virtue-orange outline-none">
-                  <option value="JAMB">JAMB</option><option value="WAEC">WAEC</option><option value="NECO">NECO</option>
+                  {examBodies.map(exam => (
+                    <option key={exam.id} value={exam.name}>{exam.name}</option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -186,18 +257,21 @@ export default function CustomExamPage() {
             </div>
             <div className="border-t pt-6">
               <h3 className="font-bold text-virtue-brown mb-4">Select Subjects (Max 4)</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
-                {allSubjects.map(sub => {
-                  const isEnglish = sub.name.toLowerCase().includes('english');
-                  const isChecked = selectedSubjects.includes(sub.name);
-                  return (
-                    <label key={sub.id} className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer transition-all ${isChecked ? 'bg-virtue-cream border-virtue-orange' : 'border-gray-200 hover:bg-gray-50'}`}>
-                      <input type="checkbox" checked={isChecked} onChange={() => toggleSubject(sub.name)} disabled={isEnglish} className="w-5 h-5 accent-virtue-orange" />
-                      <span className="font-medium text-virtue-brown">{sub.name} {isEnglish && <span className="text-xs bg-virtue-orange text-white px-2 py-0.5 rounded ml-2">Compulsory</span>}</span>
-                    </label>
-                  );
-                })}
-              </div>
+              {allSubjects.length === 0 ? (
+                <p className="text-gray-500 italic">No subjects available for {examBody}. You may not have been granted access, or there are no questions for this exam.</p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
+                  {allSubjects.map(sub => {
+                    const isChecked = selectedSubjects.includes(sub.name);
+                    return (
+                      <label key={sub.id} className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer transition-all ${isChecked ? 'bg-virtue-cream border-virtue-orange' : 'border-gray-200 hover:bg-gray-50'}`}>
+                        <input type="checkbox" checked={isChecked} onChange={() => toggleSubject(sub.name)} className="w-5 h-5 accent-virtue-orange" />
+                        <span className="font-medium text-virtue-brown">{sub.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
               <div className="space-y-4">
                 {selectedSubjects.map(subName => {
                   const subTopics = allTopics.filter(t => allSubjects.find(s => s.id === t.subjectId)?.name === subName);
@@ -214,8 +288,8 @@ export default function CustomExamPage() {
                           </select>
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-gray-600 mb-1">Number of Questions (Max 50)</label>
-                          <input type="number" min="1" max="50" value={config.numQuestions} onChange={(e) => updateConfig(subName, 'numQuestions', Math.min(50, Math.max(1, parseInt(e.target.value) || 1)))} className="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-virtue-orange outline-none" />
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Number of Questions</label>
+                          <input type="number" min="1" value={config.numQuestions} onChange={(e) => updateConfig(subName, 'numQuestions', Math.max(1, parseInt(e.target.value) || 1))} className="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-virtue-orange outline-none" />
                         </div>
                       </div>
                     </div>
@@ -262,13 +336,34 @@ export default function CustomExamPage() {
                 </span>
               </div>
 
-              <div className="text-virtue-brown text-lg mb-6 whitespace-pre-wrap" dangerouslySetInnerHTML={{ __html: parseContent(currentQuestion.content) }} />
+              {/* Render Passage */}
+              {currentQuestion.passage && (
+                <div className="bg-virtue-cream p-5 rounded-xl border-l-4 border-virtue-orange mb-6">
+                  <h3 className="font-bold text-virtue-brown mb-2 text-sm uppercase tracking-wide">
+                    Read the following passage: {currentQuestion.passage.title}
+                  </h3>
+                  <div className="text-virtue-brown leading-relaxed whitespace-pre-wrap text-base">
+                    {currentQuestion.passage.content}
+                  </div>
+                </div>
+              )}
+
+              {/* Render Question Image */}
+              {currentQuestion.imageUrl && (
+                <div className="mb-6 flex justify-center">
+                  <img src={currentQuestion.imageUrl} alt="Question Diagram" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-full h-auto rounded-lg border border-virtue-orange/20 shadow-sm" />
+                </div>
+              )}
+
+              <div className="text-virtue-brown text-lg mb-6 whitespace-pre-wrap">
+                <RenderTextWithMath text={parseContent(currentQuestion.content)} />
+              </div>
 
               <div className="space-y-3">
                 {currentQuestion.options.map((opt: any) => (
                   <label
                     key={opt.id}
-                    className={`flex items-center gap-4 p-4 rounded-lg border cursor-pointer transition-all ${userAnswers[currentQuestion.id] === opt.label ? 'bg-virtue-cream border-virtue-orange' : 'border-gray-200 hover:bg-gray-50'}`}
+                    className={`flex items-start gap-4 p-4 rounded-lg border cursor-pointer transition-all ${userAnswers[currentQuestion.id] === opt.label ? 'bg-virtue-cream border-virtue-orange' : 'border-gray-200 hover:bg-gray-50'}`}
                   >
                     <input
                       type="radio"
@@ -276,14 +371,16 @@ export default function CustomExamPage() {
                       value={opt.label}
                       checked={userAnswers[currentQuestion.id] === opt.label}
                       onChange={() => setUserAnswers(prev => ({ ...prev, [currentQuestion.id]: opt.label }))}
-                      className="w-5 h-5 accent-virtue-orange"
+                      className="w-5 h-5 accent-virtue-orange mt-1"
                     />
-                    <span className="font-bold text-virtue-brown w-6">{opt.label}.</span>
-                    {opt.optionType === 'IMAGE' && opt.imageUrl ? (
-                      <img src={opt.imageUrl} alt="Option" className="h-24 w-auto rounded border" />
-                    ) : (
-                      <span className="text-gray-700">{opt.textContent}</span>
-                    )}
+                    <span className="font-bold text-virtue-brown w-6 mt-1">{opt.label}.</span>
+                    <div className="flex-1 text-gray-700">
+                      {/* Render Option Image */}
+                      {opt.optionType === 'IMAGE' && opt.imageUrl && (
+                        <img src={opt.imageUrl} alt={`Option ${opt.label}`} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-xs h-auto rounded border border-virtue-orange/20 mb-2" />
+                      )}
+                      <RenderTextWithMath text={opt.textContent || ''} />
+                    </div>
                   </label>
                 ))}
               </div>
@@ -421,7 +518,16 @@ export default function CustomExamPage() {
                       </span>
                     </div>
 
-                    <div className="text-virtue-brown mb-4 text-lg" dangerouslySetInnerHTML={{ __html: parseContent(q.content) }} />
+                    {/* Question Image in Scorecard */}
+                    {q.imageUrl && (
+                      <div className="mb-4 flex justify-center">
+                        <img src={q.imageUrl} alt="Question Diagram" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-full h-auto rounded-lg border border-virtue-orange/20" />
+                      </div>
+                    )}
+
+                    <div className="text-virtue-brown mb-4 text-lg">
+                      <RenderTextWithMath text={parseContent(q.content)} />
+                    </div>
 
                     <div className="space-y-2 mb-4">
                       {q.options.map((opt: any) => {
@@ -433,17 +539,17 @@ export default function CustomExamPage() {
                         if (isTheCorrectOne) bgClass = "bg-green-50 border-green-300";
 
                         return (
-                          <div key={opt.id} className={`p-3 rounded-lg border flex items-center gap-3 ${bgClass}`}>
-                            <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0
+                          <div key={opt.id} className={`p-3 rounded-lg border flex items-start gap-3 ${bgClass}`}>
+                            <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 mt-1
                               ${isTheCorrectOne ? 'bg-green-500 text-white' : isSelected ? 'bg-red-500 text-white' : 'bg-virtue-cream-dark text-virtue-brown'}`}>
                               {opt.label}
                             </div>
-                            <div className="text-virtue-brown">
-                              {opt.optionType === 'IMAGE' && opt.imageUrl ? (
-                                <img src={opt.imageUrl} alt="Option" className="h-24 w-auto rounded border" />
-                              ) : (
-                                <span>{opt.textContent}</span>
+                            <div className="text-virtue-brown flex-1">
+                              {/* Option Image in Scorecard */}
+                              {opt.optionType === 'IMAGE' && opt.imageUrl && (
+                                <img src={opt.imageUrl} alt={`Option ${opt.label}`} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-xs h-auto rounded border border-virtue-orange/20 mb-2" />
                               )}
+                              <RenderTextWithMath text={opt.textContent || ''} />
                             </div>
                           </div>
                         );
@@ -453,7 +559,9 @@ export default function CustomExamPage() {
                     {q.explanation && (
                       <div className="bg-virtue-cream-dark p-4 rounded-lg border border-virtue-orange/20 mt-4">
                         <p className="text-sm font-bold text-virtue-brown mb-1">💡 Explanation:</p>
-                        <p className="text-virtue-brown/80 text-sm" dangerouslySetInnerHTML={{ __html: parseContent(q.explanation) }} />
+                        <p className="text-virtue-brown/80 text-sm">
+                          <RenderTextWithMath text={parseContent(q.explanation)} />
+                        </p>
                       </div>
                     )}
                   </div>
