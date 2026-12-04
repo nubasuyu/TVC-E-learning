@@ -37,7 +37,7 @@ export async function GET(request: Request) {
       }
     }
 
-    // 3. Find subjects that ACTUALLY have questions for THIS exam (Fixes "Math under SAT" issue)
+    // 3. Find subjects that ACTUALLY have questions for THIS exam
     const grouped = await prisma.question.groupBy({
       by: ['subjectId'],
       where: { examBodyId: examBody.id },
@@ -71,7 +71,10 @@ export async function GET(request: Request) {
       },
       _count: { id: true },
     });
-    const topicIds = topicGroup.map(g => g.topicId);
+    
+    // FIX: Filter out null topicIds before passing to Prisma
+    const topicIds = topicGroup.map(g => g.topicId).filter((id): id is number => id !== null);
+    
     const topics = await prisma.topic.findMany({ where: { id: { in: topicIds } } });
 
     return NextResponse.json({ subjects, topics });
