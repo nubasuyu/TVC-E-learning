@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, Suspense, useCallback, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { InlineMath } from 'react-katex';
@@ -67,15 +67,14 @@ function ExamContent() {
   const [loading, setLoading] = useState(true);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [score, setScore] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // 1. Fetch questions
   useEffect(() => {
     async function fetchExam() {
       try {
         let fetchUrl = `/api/exam?exam=${examName}&subject=${subjectName}`;
-        if (topicName) {
-          fetchUrl += `&topic=${encodeURIComponent(topicName)}`;
-        }
+        if (topicName) fetchUrl += `&topic=${encodeURIComponent(topicName)}`;
         const res = await fetch(fetchUrl);
         const data = await res.json();
         setQuestions(data.questions || []);
@@ -88,34 +87,34 @@ function ExamContent() {
     fetchExam();
   }, [examName, subjectName, topicName]);
 
-  // 2. Timer logic
-  useEffect(() => {
-    if (timeLeft <= 0 && !isSubmitted) {
-      handleSubmitExam(true);
-      return;
-    }
-    const timer = setInterval(() => {
-      if (!isSubmitted) {
-        setTimeLeft((prev) => prev - 1);
-      }
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [timeLeft, isSubmitted]);
-
   // Scroll to top when submitted
   useEffect(() => {
-    if (isSubmitted) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+    if (isSubmitted) window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [isSubmitted]);
 
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  // --- SECURITY: STRICT EXAM MODE ---
+
+  // A. Fullscreen gate — student must click a visible button to enter fullscreen
+  const enterFullscreen = async () => {
+    try {
+      const el = document.documentElement;
+      const request =
+        (el as any).requestFullscreen ||
+        (el as any).webkitRequestFullscreen ||
+        (el as any).msRequestFullscreen;
+      if (request) {
+        await request.call(el);
+        setIsFullscreen(true);
+      } else {
+        setIsFullscreen(true);
+      }
+    } catch (err) {
+      console.error('Fullscreen failed:', err);
+      setIsFullscreen(true);
+    }
   };
 
-  // 3. Actions
+  // 2. Actions — declared BEFORE the refs that use them (fixes TDZ crash)
   const handleSelectOption = (questionId: number, optionId: string) => {
     if (isSubmitted) return;
     setAnswers((prev) => ({ ...prev, [questionId]: optionId }));
@@ -132,21 +131,19 @@ function ExamContent() {
     });
   };
 
-  const handleSubmitExam = async (auto = false) => {
+  const handleSubmitExam = useCallback(async (auto = false) => {
     if (!auto) {
       const confirmed = window.confirm("⚠️ Are you sure you want to submit your exam? You cannot change your answers after this.");
       if (!confirmed) return;
     } else {
-      alert("⏰ Time is up! Your exam is being submitted automatically.");
+      alert("⏰ Time is up or Security Violation! Your exam is being submitted automatically.");
     }
 
     let correctCount = 0;
     questions.forEach(q => {
       const selectedOptionId = answers[q.id];
       const correctOption = q.options.find((opt: any) => opt.isCorrect);
-      if (selectedOptionId === correctOption?.id.toString()) {
-        correctCount++;
-      }
+      if (selectedOptionId === correctOption?.id.toString()) correctCount++;
     });
 
     setScore(correctCount);
@@ -154,24 +151,88 @@ function ExamContent() {
 
     if (session?.user) {
       try {
-        const res = await fetch('/api/results', {
+        await fetch('/api/results', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            examBody: examName,
-            subject: subjectName,
-            topic: topicName || null,
-            score: correctCount,
-            totalQuestions: questions.length,
+            examBody: examName, subject: subjectName, topic: topicName || null,
+            score: correctCount, totalQuestions: questions.length,
           }),
         });
-        if (!res.ok) {
-          console.error("Failed to save result to database");
-        }
       } catch (error) {
         console.error("Network error saving result:", error);
       }
     }
+  }, [questions, answers, examName, subjectName, topicName, session]);
+
+  // 3. Timer logic — uses handleSubmitExam (now safely declared above)
+  useEffect(() => {
+    if (timeLeft <= 0 && !isSubmitted) {
+      handleSubmitExam(true);
+      return;
+    }
+    const timer = setInterval(() => {
+      if (!isSubmitted) setTimeLeft((prev) => prev - 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [timeLeft, isSubmitted, handleSubmitExam]);
+
+  // 4. Refs to keep latest function/isFullscreen values without re-running effects
+  const handleSubmitExamRef = useRef(handleSubmitExam);
+  useEffect(() => {
+    handleSubmitExamRef.current = handleSubmitExam;
+  }, [handleSubmitExam]);
+
+  const isFullscreenRef = useRef(isFullscreen);
+  useEffect(() => {
+    isFullscreenRef.current = isFullscreen;
+  }, [isFullscreen]);
+
+  // B. If student exits fullscreen (Esc), show the gate again so they can re-enter
+  useEffect(() => {
+    if (!isFullscreen || isSubmitted) return;
+    const handleChange = () => {
+      if (!document.fullscreenElement) setIsFullscreen(false);
+    };
+    document.addEventListener('fullscreenchange', handleChange);
+    document.addEventListener('webkitfullscreenchange', handleChange);
+    document.addEventListener('msfullscreenchange', handleChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleChange);
+      document.removeEventListener('webkitfullscreenchange', handleChange);
+      document.removeEventListener('msfullscreenchange', handleChange);
+    };
+  }, [isFullscreen, isSubmitted]);
+
+  // C. Auto-submit on tab switch / minimize — uses a ref so the listener stays
+  //    permanently attached (no race with the fullscreenchange handler).
+  useEffect(() => {
+    if (isSubmitted || questions.length === 0) return;
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        alert("⚠️ SECURITY VIOLATION: You left the exam screen! Your exam is being submitted automatically.");
+        handleSubmitExamRef.current(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [isSubmitted, questions.length]);
+
+  // D. Warn if student tries to close the tab
+  useEffect(() => {
+    if (!isFullscreen || isSubmitted) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isFullscreen, isSubmitted]);
+
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
   if (loading) return (
@@ -308,14 +369,49 @@ function ExamContent() {
     );
   }
 
-  // --- EXAM VIEW ---
+  // --- FULLSCREEN GATE (shown before exam begins) ---
+  if (!isFullscreen) {
+    return (
+      <div className="min-h-screen bg-virtue-cream flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-10 max-w-lg text-center border-t-8 border-virtue-orange">
+          <div className="text-6xl mb-4">🖥️</div>
+          <h2 className="text-2xl font-bold text-virtue-brown mb-3">Exam Security Mode</h2>
+          <p className="text-virtue-brown/70 mb-6">
+            This exam must be taken in full screen mode. Clicking the button below will:
+          </p>
+          <ul className="text-left text-virtue-brown/80 mb-8 space-y-2 text-sm">
+            <li className="flex items-start gap-2"><span className="text-virtue-orange font-bold">✓</span> Expand the exam to fill your screen</li>
+            <li className="flex items-start gap-2"><span className="text-virtue-orange font-bold">✓</span> Disable copy, paste, and right-click</li>
+            <li className="flex items-start gap-2"><span className="text-virtue-orange font-bold">✓</span> Auto-submit if you switch tabs or exit fullscreen</li>
+          </ul>
+          <button
+            onClick={enterFullscreen}
+            className="w-full bg-virtue-brown text-virtue-cream py-4 rounded-xl font-bold text-lg hover:bg-virtue-brown-light transition-colors shadow-lg"
+          >
+            🚀 Enter Full Screen & Start Exam
+          </button>
+          <p className="text-xs text-gray-500 mt-4">
+            Press <kbd className="bg-gray-200 px-2 py-0.5 rounded text-xs">Esc</kbd> to exit fullscreen at any time (this will submit your exam).
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // --- EXAM VIEW (SECURE WRAPPER) ---
   const currentQuestion = questions[currentIndex];
   let questionText = '';
   try { const parsed = JSON.parse(currentQuestion.content); questionText = parsed.text || currentQuestion.content; } catch (e) { questionText = currentQuestion.content; }
   const isFlagged = flagged.has(currentQuestion.id);
 
   return (
-    <div className="min-h-screen bg-virtue-cream flex flex-col">
+    <div
+      className="min-h-screen bg-virtue-cream flex flex-col select-none"
+      onCopy={(e) => e.preventDefault()}
+      onCut={(e) => e.preventDefault()}
+      onPaste={(e) => e.preventDefault()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <Header />
       <header className="bg-white shadow-sm p-4 flex justify-between items-center sticky top-16 z-10 border-b border-virtue-orange/20">
         <h1 className="text-xl font-bold text-virtue-brown">

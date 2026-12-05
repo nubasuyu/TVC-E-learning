@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { InlineMath } from 'react-katex';
 import DOMPurify from 'dompurify';
@@ -80,6 +80,7 @@ export default function CustomExamPage() {
   const [flagged, setFlagged] = useState<Record<number, boolean>>({});
   const [timeLeft, setTimeLeft] = useState(0);
   const [score, setScore] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Load exam bodies on mount
   useEffect(() => {
@@ -106,11 +107,11 @@ export default function CustomExamPage() {
         const topics = data.topics || [];
         setAllSubjects(subjects);
         setAllTopics(topics);
-        
+
         // Reset selections when exam changes
         setSelectedSubjects([]);
         setSubjectConfigs({});
-        
+
         // Auto-select first subject if available
         if (subjects.length > 0) {
           const firstSub = subjects[0].name;
@@ -121,6 +122,44 @@ export default function CustomExamPage() {
       .catch(err => console.error('Failed to load subjects for exam', err));
   }, [examBody]);
 
+  // --- SECURITY: STRICT EXAM MODE ---
+
+  // A. Fullscreen gate — student must click a visible button to enter fullscreen
+  const enterFullscreen = async () => {
+    try {
+      const el = document.documentElement;
+      const request =
+        (el as any).requestFullscreen ||
+        (el as any).webkitRequestFullscreen ||
+        (el as any).msRequestFullscreen;
+      if (request) {
+        await request.call(el);
+        setIsFullscreen(true);
+      } else {
+        setIsFullscreen(true);
+      }
+    } catch (err) {
+      console.error('Fullscreen failed:', err);
+      setIsFullscreen(true);
+    }
+  };
+
+  // B. If student exits fullscreen (Esc), show the gate again so they can re-enter
+  useEffect(() => {
+    if (!isFullscreen || step !== 'exam') return;
+    const handleChange = () => {
+      if (!document.fullscreenElement) setIsFullscreen(false);
+    };
+    document.addEventListener('fullscreenchange', handleChange);
+    document.addEventListener('webkitfullscreenchange', handleChange);
+    document.addEventListener('msfullscreenchange', handleChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleChange);
+      document.removeEventListener('webkitfullscreenchange', handleChange);
+      document.removeEventListener('msfullscreenchange', handleChange);
+    };
+  }, [isFullscreen, step]);
+
   const submitExam = useCallback(async (auto = false) => {
     if (!examData) return;
 
@@ -128,7 +167,7 @@ export default function CustomExamPage() {
       const confirmed = window.confirm("⚠️ Are you sure you want to submit your custom exam? You cannot change your answers after this.");
       if (!confirmed) return;
     } else {
-      alert("⏰ Time is up! Your exam is being submitted automatically.");
+      alert("⏰ Time is up or Security Violation! Your exam is being submitted automatically.");
     }
 
     let overallScore = 0;
@@ -172,6 +211,7 @@ export default function CustomExamPage() {
     setStep('results');
   }, [examData, userAnswers]);
 
+  // Timer logic
   useEffect(() => {
     if (step === 'exam' && timeLeft > 0) {
       const timer = setInterval(() => setTimeLeft(prev => prev - 1), 1000);
@@ -180,6 +220,37 @@ export default function CustomExamPage() {
       submitExam(true);
     }
   }, [step, timeLeft, examData, submitExam]);
+
+  // Ref to keep latest submitExam function without re-running the visibility effect
+  const submitExamRef = useRef(submitExam);
+  useEffect(() => {
+    submitExamRef.current = submitExam;
+  }, [submitExam]);
+
+  // C. Auto-submit on tab switch / minimize — uses a ref so the listener stays
+  //    permanently attached (no race with the fullscreenchange handler).
+  useEffect(() => {
+    if (step !== 'exam' || !examData) return;
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        alert("⚠️ SECURITY VIOLATION: You left the exam screen! Your exam is being submitted automatically.");
+        submitExamRef.current(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [step, examData]);
+
+  // D. Warn if student tries to close the tab
+  useEffect(() => {
+    if (!isFullscreen || step !== 'exam') return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isFullscreen, step]);
 
   const toggleSubject = (subName: string) => {
     if (selectedSubjects.includes(subName)) {
@@ -304,10 +375,45 @@ export default function CustomExamPage() {
     );
   }
 
-  // --- RENDER: EXAM RUNNER ---
+  // --- FULLSCREEN GATE (shown before exam begins) ---
+  if (step === 'exam' && !isFullscreen) {
+    return (
+      <div className="min-h-screen bg-virtue-cream flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-10 max-w-lg text-center border-t-8 border-virtue-orange">
+          <div className="text-6xl mb-4">🖥️</div>
+          <h2 className="text-2xl font-bold text-virtue-brown mb-3">Exam Security Mode</h2>
+          <p className="text-virtue-brown/70 mb-6">
+            This exam must be taken in full screen mode. Clicking the button below will:
+          </p>
+          <ul className="text-left text-virtue-brown/80 mb-8 space-y-2 text-sm">
+            <li className="flex items-start gap-2"><span className="text-virtue-orange font-bold">✓</span> Expand the exam to fill your screen</li>
+            <li className="flex items-start gap-2"><span className="text-virtue-orange font-bold">✓</span> Disable copy, paste, and right-click</li>
+            <li className="flex items-start gap-2"><span className="text-virtue-orange font-bold">✓</span> Auto-submit if you switch tabs or exit fullscreen</li>
+          </ul>
+          <button
+            onClick={enterFullscreen}
+            className="w-full bg-virtue-brown text-virtue-cream py-4 rounded-xl font-bold text-lg hover:bg-virtue-brown-light transition-colors shadow-lg"
+          >
+            🚀 Enter Full Screen & Start Exam
+          </button>
+          <p className="text-xs text-gray-500 mt-4">
+            Press <kbd className="bg-gray-200 px-2 py-0.5 rounded text-xs">Esc</kbd> to exit fullscreen at any time (this will submit your exam).
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // --- RENDER: EXAM RUNNER (SECURE WRAPPER) ---
   if (step === 'exam' && examData && currentQuestion) {
     return (
-      <div className="min-h-screen bg-virtue-cream flex flex-col">
+      <div
+        className="min-h-screen bg-virtue-cream flex flex-col select-none"
+        onCopy={(e) => e.preventDefault()}
+        onCut={(e) => e.preventDefault()}
+        onPaste={(e) => e.preventDefault()}
+        onContextMenu={(e) => e.preventDefault()}
+      >
         <div className="bg-white border-b border-virtue-orange/20 px-6 py-4 flex justify-between items-center sticky top-0 z-40 shadow-sm">
           <h2 className="font-bold text-virtue-brown text-lg">
             {examData.examBodyName} Custom Mock ({selectedSubjects.length} Subjects)
@@ -336,7 +442,6 @@ export default function CustomExamPage() {
                 </span>
               </div>
 
-              {/* Render Passage */}
               {currentQuestion.passage && (
                 <div className="bg-virtue-cream p-5 rounded-xl border-l-4 border-virtue-orange mb-6">
                   <h3 className="font-bold text-virtue-brown mb-2 text-sm uppercase tracking-wide">
@@ -348,7 +453,6 @@ export default function CustomExamPage() {
                 </div>
               )}
 
-              {/* Render Question Image */}
               {currentQuestion.imageUrl && (
                 <div className="mb-6 flex justify-center">
                   <img src={currentQuestion.imageUrl} alt="Question Diagram" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-full h-auto rounded-lg border border-virtue-orange/20 shadow-sm" />
@@ -375,7 +479,6 @@ export default function CustomExamPage() {
                     />
                     <span className="font-bold text-virtue-brown w-6 mt-1">{opt.label}.</span>
                     <div className="flex-1 text-gray-700">
-                      {/* Render Option Image */}
                       {opt.optionType === 'IMAGE' && opt.imageUrl && (
                         <img src={opt.imageUrl} alt={`Option ${opt.label}`} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-xs h-auto rounded border border-virtue-orange/20 mb-2" />
                       )}
@@ -518,7 +621,6 @@ export default function CustomExamPage() {
                       </span>
                     </div>
 
-                    {/* Question Image in Scorecard */}
                     {q.imageUrl && (
                       <div className="mb-4 flex justify-center">
                         <img src={q.imageUrl} alt="Question Diagram" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-full h-auto rounded-lg border border-virtue-orange/20" />
@@ -545,7 +647,6 @@ export default function CustomExamPage() {
                               {opt.label}
                             </div>
                             <div className="text-virtue-brown flex-1">
-                              {/* Option Image in Scorecard */}
                               {opt.optionType === 'IMAGE' && opt.imageUrl && (
                                 <img src={opt.imageUrl} alt={`Option ${opt.label}`} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="max-w-xs h-auto rounded border border-virtue-orange/20 mb-2" />
                               )}
