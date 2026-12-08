@@ -7,29 +7,38 @@ import Header from './components/Header';
 
 export default function Dashboard() {
   const router = useRouter();
-  const { data: session } = useSession();
+  const { data: session, status } = useSession();
   
   const [examBodies, setExamBodies] = useState<any[]>([]);
   const [examSubjects, setExamSubjects] = useState<Record<string, any[]>>({});
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Redirect Admins/Teachers immediately
+    // 1. Session still loading — keep showing spinner
+    if (status === 'loading') {
+      return;
+    }
+
+    // 2. Not logged in — redirect to login (prevents infinite loading)
+    if (status === 'unauthenticated') {
+      router.replace('/login');
+      return;
+    }
+
+    // 3. Logged in as Admin/Teacher — redirect to admin dashboard
     if (session && ((session.user as any)?.role === 'TEACHER' || (session.user as any)?.role === 'ADMIN')) {
       router.replace('/admin');
       return;
     }
-    
-    if (!session) return;
 
-    // 1. Fetch Exam Bodies
+    // 4. Authenticated student — fetch catalog data
     fetch('/api/catalog')
       .then(res => res.json())
       .then(async (data) => {
         const bodies = data.examBodies || [];
         setExamBodies(bodies);
         
-        // 2. For each exam body, fetch its specific subjects (filtered by access & questions)
+        // For each exam body, fetch its specific subjects (filtered by access & questions)
         const subjectsMap: Record<string, any[]> = {};
         await Promise.all(
           bodies.map(async (exam: any) => {
@@ -47,20 +56,26 @@ export default function Dashboard() {
       })
       .catch(err => {
         console.error('Failed to load catalog', err);
-        setLoading(false);
+        setLoading(false); // Always resolve loading, even on error
       });
-  }, [session, router]);
+  }, [session, status, router]);
 
   const goToPractice = (examName: string, subjectName: string) => {
     router.push(`/practice/${examName}/${subjectName}`);
   };
 
-  if (loading) {
+  // Show loading spinner only while session is loading OR data is being fetched
+  if (loading || status === 'loading') {
     return (
       <main className="min-h-screen bg-virtue-cream flex items-center justify-center">
         <div className="text-virtue-brown text-xl font-semibold">Loading Dashboard...</div>
       </main>
     );
+  }
+
+  // Not authenticated — will redirect, render nothing in the meantime
+  if (status === 'unauthenticated') {
+    return null;
   }
 
   return (
