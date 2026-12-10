@@ -3,6 +3,37 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/api/auth/[...nextauth]/route';
 import { prisma } from '@/lib/prisma';
 
+// Normalize content to a JSON string {text, table_html} that the exam page can parse.
+// Accepts an object {text, table_html}, a JSON string, or plain text.
+const normalizeContent = (raw: any): string => {
+  if (raw == null) return JSON.stringify({ text: '', table_html: '' });
+  if (typeof raw === 'object') {
+    return JSON.stringify({ text: raw.text || '', table_html: raw.table_html || '' });
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return JSON.stringify({ text: parsed.text || '', table_html: parsed.table_html || '' });
+    }
+  } catch {
+    /* not JSON — treat as plain text */
+  }
+  return JSON.stringify({ text: String(raw), table_html: '' });
+};
+
+// Normalize explanation to a JSON string {text} (or null when empty).
+const normalizeExplanation = (raw: any): string | null => {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'object') return JSON.stringify({ text: raw.text || '' });
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && 'text' in parsed) return JSON.stringify(parsed);
+  } catch {
+    /* not JSON — treat as plain text */
+  }
+  return JSON.stringify({ text: String(raw) });
+};
+
 // GET: Fetch questions for a specific subject/topic
 export async function GET(request: Request) {
   try {
@@ -26,13 +57,13 @@ export async function GET(request: Request) {
 
     const questions = await prisma.question.findMany({
       where: whereClause,
-      include: { 
-        options: { orderBy: { label: 'asc' } }, 
+      include: {
+        options: { orderBy: { label: 'asc' } },
         topic: true,
-        examBody: true
+        examBody: true,
       },
       orderBy: { id: 'desc' },
-      take: 100 // Limit to 100 for performance
+      take: 100, // Limit to 100 for performance
     });
 
     return NextResponse.json({ questions });
@@ -42,7 +73,7 @@ export async function GET(request: Request) {
   }
 }
 
-// PUT: Update a question and its options
+// PUT: Update a question (text, explanation, year, QUESTION IMAGE) and its options
 export async function PUT(request: Request) {
   try {
     const session = await getServerSession(authOptions);
@@ -51,25 +82,34 @@ export async function PUT(request: Request) {
     }
 
     const body = await request.json();
-    const { questionId, content, explanation, year, options } = body;
+    const { questionId, content, explanation, year, imageUrl, options } = body;
 
-    // Update the question
+    if (!questionId) {
+      return NextResponse.json({ error: 'questionId is required' }, { status: 400 });
+    }
+
+    // 1. Update the question — including the question-stem image
     await prisma.question.update({
       where: { id: parseInt(questionId) },
-      data: { content, explanation, year: parseInt(year) }
+      data: {
+        content: normalizeContent(content),
+        explanation: normalizeExplanation(explanation),
+        year: parseInt(year) || 2024,
+        imageUrl: imageUrl || null, // ← THIS was the missing line
+      },
     });
 
-    // Update options sequentially
+    // 2. Update options sequentially (text, option image, correctness)
     if (options && Array.isArray(options)) {
       for (const opt of options) {
         await prisma.option.update({
           where: { id: parseInt(opt.id) },
           data: {
-            textContent: opt.textContent,
+            textContent: opt.textContent || null,
             imageUrl: opt.imageUrl || null,
             optionType: opt.imageUrl ? 'IMAGE' : 'TEXT',
-            isCorrect: opt.isCorrect
-          }
+            isCorrect: !!opt.isCorrect,
+          },
         });
       }
     }
