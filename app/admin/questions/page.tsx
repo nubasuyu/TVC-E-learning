@@ -26,6 +26,11 @@ export default function ManageQuestionsPage() {
   const [questions, setQuestions] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
 
+  // Pagination state
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalQuestions, setTotalQuestions] = useState(0);
+
   // Edit Modal State
   const [editingQuestion, setEditingQuestion] = useState<any>(null);
   const [editForm, setEditForm] = useState<any>(null);
@@ -40,17 +45,24 @@ export default function ManageQuestionsPage() {
       });
   }, []);
 
-  const fetchQuestions = async () => {
+  const fetchQuestions = async (page = 1) => {
     if (!selectedSubject) return;
     setLoading(true);
     try {
       const url = new URL('/api/admin/questions', window.location.origin);
       url.searchParams.append('subject', selectedSubject);
       if (selectedTopic) url.searchParams.append('topic', selectedTopic);
+      url.searchParams.append('page', page.toString());
 
       const res = await fetch(url.toString());
       const data = await res.json();
       setQuestions(data.questions || []);
+      setTotalPages(data.totalPages || 1);
+      setTotalQuestions(data.total || 0);
+      setCurrentPage(page);
+
+      // Scroll to top of the list when page changes
+      window.scrollTo({ top: 300, behavior: 'smooth' });
     } catch (error) {
       console.error('Failed to fetch questions', error);
     } finally {
@@ -101,7 +113,7 @@ export default function ManageQuestionsPage() {
         alert('✅ Question updated successfully!');
         setEditingQuestion(null);
         setEditForm(null);
-        fetchQuestions();
+        fetchQuestions(currentPage); // Refresh current page
       } else {
         alert('❌ Error: ' + data.error);
       }
@@ -136,7 +148,7 @@ export default function ManageQuestionsPage() {
             <label className="block text-sm font-medium text-virtue-brown mb-1">Subject</label>
             <select
               value={selectedSubject}
-              onChange={(e) => { setSelectedSubject(e.target.value); setSelectedTopic(''); }}
+              onChange={(e) => { setSelectedSubject(e.target.value); setSelectedTopic(''); setCurrentPage(1); setQuestions([]); setTotalPages(1); setTotalQuestions(0); }}
               className="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-virtue-orange outline-none"
             >
               <option value="">Select Subject</option>
@@ -147,7 +159,7 @@ export default function ManageQuestionsPage() {
             <label className="block text-sm font-medium text-virtue-brown mb-1">Topic (Optional)</label>
             <select
               value={selectedTopic}
-              onChange={(e) => setSelectedTopic(e.target.value)}
+              onChange={(e) => { setSelectedTopic(e.target.value); setCurrentPage(1); }}
               className="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-virtue-orange outline-none"
             >
               <option value="">All Topics</option>
@@ -156,7 +168,7 @@ export default function ManageQuestionsPage() {
           </div>
           <div className="flex items-end">
             <button
-              onClick={fetchQuestions}
+              onClick={() => fetchQuestions(1)}
               disabled={!selectedSubject || loading}
               className="w-full bg-virtue-brown text-virtue-cream py-2 rounded-lg font-semibold hover:bg-virtue-brown-light transition-colors disabled:bg-gray-400"
             >
@@ -170,11 +182,13 @@ export default function ManageQuestionsPage() {
           <div className="space-y-4">
             {questions.map((q, index) => {
               const { text } = extractText(q.content);
+              // Global question number across all pages
+              const globalIndex = (currentPage - 1) * 50 + index + 1;
               return (
                 <div key={q.id} className="bg-white p-6 rounded-xl shadow-sm border border-virtue-orange/10">
                   <div className="flex justify-between items-start mb-4">
                     <div>
-                      <span className="text-xs font-bold text-virtue-orange uppercase tracking-wider">Q{index + 1}</span>
+                      <span className="text-xs font-bold text-virtue-orange uppercase tracking-wider">Q{globalIndex} (ID: {q.id})</span>
                       <span className="text-xs text-gray-500 ml-2">{q.examBody?.name} • {q.year}</span>
                       {q.topic && <span className="text-xs bg-virtue-cream text-virtue-brown px-2 py-1 rounded ml-2">{q.topic.name}</span>}
                     </div>
@@ -211,6 +225,44 @@ export default function ManageQuestionsPage() {
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* Pagination Controls */}
+        {questions.length > 0 && (
+          <div className="flex flex-col sm:flex-row justify-between items-center mt-8 bg-white p-4 rounded-xl shadow-sm border border-virtue-orange/10 gap-4">
+            <div className="text-sm text-virtue-brown/70">
+              Showing <span className="font-bold text-virtue-brown">{questions.length}</span> of <span className="font-bold text-virtue-brown">{totalQuestions}</span> questions
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => fetchQuestions(currentPage - 1)}
+                disabled={currentPage === 1 || loading}
+                className="px-5 py-2 bg-virtue-brown text-virtue-cream rounded-lg font-semibold hover:bg-virtue-brown-light transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+              >
+                ← Previous
+              </button>
+
+              <span className="text-virtue-brown font-bold text-sm">
+                Page {currentPage} of {totalPages}
+              </span>
+
+              <button
+                onClick={() => fetchQuestions(currentPage + 1)}
+                disabled={currentPage === totalPages || loading}
+                className="px-5 py-2 bg-virtue-brown text-virtue-cream rounded-lg font-semibold hover:bg-virtue-brown-light transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+              >
+                Next →
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Empty state */}
+        {questions.length === 0 && !loading && selectedSubject && (
+          <div className="text-center text-virtue-brown/70 py-10 bg-white rounded-xl border border-virtue-orange/10">
+            No questions found for this selection.
           </div>
         )}
 

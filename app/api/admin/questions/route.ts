@@ -34,7 +34,7 @@ const normalizeExplanation = (raw: any): string | null => {
   return JSON.stringify({ text: String(raw) });
 };
 
-// GET: Fetch questions for a specific subject/topic
+// GET: Fetch questions for a specific subject/topic with pagination
 export async function GET(request: Request) {
   try {
     const session = await getServerSession(authOptions);
@@ -45,6 +45,8 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const subjectName = searchParams.get('subject');
     const topicName = searchParams.get('topic');
+    const page = parseInt(searchParams.get('page') || '1');
+    const limit = parseInt(searchParams.get('limit') || '50');
 
     if (!subjectName) {
       return NextResponse.json({ error: 'Subject is required' }, { status: 400 });
@@ -55,6 +57,12 @@ export async function GET(request: Request) {
       whereClause.topic = { name: topicName };
     }
 
+    // Get total count for pagination
+    const totalQuestions = await prisma.question.count({ where: whereClause });
+
+    // Calculate skip value
+    const skip = (page - 1) * limit;
+
     const questions = await prisma.question.findMany({
       where: whereClause,
       include: {
@@ -63,10 +71,17 @@ export async function GET(request: Request) {
         examBody: true,
       },
       orderBy: { id: 'desc' },
-      take: 100, // Limit to 100 for performance
+      skip: skip,
+      take: limit,
     });
 
-    return NextResponse.json({ questions });
+    return NextResponse.json({
+      questions,
+      total: totalQuestions,
+      page,
+      limit,
+      totalPages: Math.ceil(totalQuestions / limit),
+    });
   } catch (error) {
     console.error('Fetch questions error:', error);
     return NextResponse.json({ error: 'Failed to fetch questions' }, { status: 500 });
@@ -95,7 +110,7 @@ export async function PUT(request: Request) {
         content: normalizeContent(content),
         explanation: normalizeExplanation(explanation),
         year: parseInt(year) || 2024,
-        imageUrl: imageUrl || null, // ← THIS was the missing line
+        imageUrl: imageUrl || null,
       },
     });
 
