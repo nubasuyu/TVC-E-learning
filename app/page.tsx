@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import Header from './components/Header';
 
 export default function Dashboard() {
@@ -83,6 +84,23 @@ export default function Dashboard() {
       <Header />
       
       <div className="max-w-5xl mx-auto py-10 px-4">
+        {/* Wounds to Wings Banner */}
+        <div className="mb-8 bg-gradient-to-r from-virtue-brown to-virtue-orange rounded-2xl shadow-lg p-6 md:p-8 text-virtue-cream">
+          <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="flex-1">
+              <p className="text-virtue-cream/80 text-xs font-bold uppercase tracking-wider mb-1">JAMB UTME 2027 • Use of English</p>
+              <h2 className="text-2xl md:text-3xl font-bold mb-2">📖 Wounds to Wings</h2>
+              <p className="text-virtue-cream/90 text-sm md:text-base">A Journey of Reclamation and Rise — Complete lesson notes, chapter quizzes and mock test. Read before you practice.</p>
+            </div>
+            <Link
+              href="/lesson-notes"
+              className="bg-virtue-cream text-virtue-brown px-6 py-3 rounded-xl font-bold hover:bg-white transition-colors shadow-md whitespace-nowrap"
+            >
+              Read Now →
+            </Link>
+          </div>
+        </div>
+
         <div className="text-center mb-8">
           <h1 className="text-4xl font-bold text-virtue-brown mb-2">The Virtue College E-Learning</h1>
           <p className="text-virtue-brown/70 text-lg">Select your exam board and subject to begin practicing.</p>
